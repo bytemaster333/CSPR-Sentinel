@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+daemon/.force_crisis
+daemon/.trigger_signal
+daemon/textfile_collector/*.prom
+.claude/

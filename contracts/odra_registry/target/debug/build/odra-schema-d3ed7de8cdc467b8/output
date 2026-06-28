@@ -1,0 +1,2 @@
+cargo:rustc-env=RUSTC_VERSION=rustc 1.98.0-nightly (13f1859f2 2026-06-27)
+
