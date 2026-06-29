@@ -22,96 +22,99 @@ Built for the **Casper Hackathon 2026**.
 ## Architecture
 
 ```
-┌─────────────────────────────────────────────────────────────────────┐
-│                         HOST MACHINE                                │
-│                                                                     │
-│   ┌──────────────────────────────────────────────────────────┐     │
-│   │  daemon/main.py   (FailoverState machine)               │     │
-│   │                                                          │     │
-│   │   psutil / .force_crisis                                │     │
-│   │        │  disk > 90%?                                   │     │
-│   │        ▼                                                │     │
-│   │   ┌─────────┐    POST /api/generate    ┌────────────┐  │     │
-│   │   │  IDLE   │ ─────────────────────── ▶│  Ollama    │  │     │
-│   │   └────┬────┘                          │  (Phi-3)   │  │     │
-│   │        │ TRIGGER_FAILOVER ◀────────────└────────────┘  │     │
-│   │        ▼                                                │     │
-│   │   ┌─────────┐  writes .trigger_signal                  │     │
-│   │   │ PENDING │ ──────────────────────────────────────┐  │     │
-│   │   └────┬────┘                                       │  │     │
-│   │        │ signal deleted by gateway                  │  │     │
-│   │        ▼                                            │  │     │
-│   │   ┌──────────┐  cleans .force_crisis               │  │     │
-│   │   │ MIGRATED │                                     │  │     │
-│   │   └──────────┘                                     │  │     │
-│   │        │                                           │  │     │
-│   │        ▼                                           │  │     │
-│   │   textfile_collector/cspr_sentinel.prom            │  │     │
-│   └──────────────────────────────────────────────────┬─┘  │     │
-│                                                       │    │     │
-│   ┌───────────────────────────────────────────────────┼──┐ │     │
-│   │  gateway/mock_cloud_provider.py                   │  │ │     │
-│   │                                                   │  │ │     │
-│   │   polls .trigger_signal ◀─────────────────────────┘  │ │     │
-│   │        │ detected                                     │ │     │
-│   │        ▼                                              │ │     │
-│   │   [EVENT] x402 Payment on Casper Network              │ │     │
-│   │        │ 2s network simulation                        │ │     │
-│   │        ▼                                              │ │     │
-│   │   docker compose --profile failover up -d casper-node-b│     │
-│   │        │ success                                      │ │     │
-│   │        ▼                                              │ │     │
-│   │   deletes .trigger_signal  ──────────────────────────▶│ │     │
-│   └──────────────────────────────────────────────────────┘ │     │
-│                                                             │     │
-└─────────────────────────────────────────────────────────────────────┘
+HOST MACHINE
+============
+
+  daemon/main.py
+  --------------
+  psutil / .force_crisis
+        |
+        | disk > 90%
+        v
+  +--------+   POST /api/generate   +------------------+
+  |  IDLE  | ---------------------> | Ollama  (Phi-3)  |
+  +---+----+                        +--------+---------+
+      |  <-- TRIGGER_FAILOVER ---------------+
+      |
+      | trigger_failover_payment()
+      | writes daemon/.trigger_signal
+      v
+  +---------+
+  | PENDING |  (Ollama NOT called)
+  +----+----+
+       |
+       |  .trigger_signal consumed by gateway
+       v
+  +----------+
+  | MIGRATED |  (Ollama NOT called, .force_crisis removed)
+  +----------+
+       |
+       v
+  daemon/textfile_collector/cspr_sentinel.prom (written every 10s)
+       |
+       v
+  [node-exporter :9100] --> [Prometheus :9090] --> [Grafana :3000]
+
+
+  gateway/mock_cloud_provider.py
+  ------------------------------
+  polls daemon/.trigger_signal every 3s
+        |
+        | file detected
+        v
+  [EVENT] x402 Payment Received on Casper Network!
+        |
+        | 2s network confirmation simulation
+        v
+  docker compose --profile failover up -d casper-node-b
+        |
+        | success
+        v
+  deletes .trigger_signal  -->  daemon: PENDING -> MIGRATED
+
 
 DOCKER NETWORK: cspr-sentinel-net
-┌─────────────────┐  ┌─────────────────┐  ┌──────────────────────────┐
-│  casper-node-a  │  │  casper-node-b  │  │  prometheus  │  grafana  │
-│  :8080 PRIMARY  │  │  :8081 FAILOVER │  │  :9090       │  :3000    │
-│  (always up)    │  │  profile=failover│  │              │           │
-└─────────────────┘  └─────────────────┘  └──────────────────────────┘
-                                                    ▲
-                      node-exporter :9100 ──────────┘
-                      + textfile_collector/ (mock metrics)
+  casper-node-a  :8080   primary  (always up)
+  casper-node-b  :8081   failover (profile=failover, started on demand)
+  prometheus     :9090
+  grafana        :3000
+  node-exporter  :9100   + textfile_collector/ volume mount
 ```
 
 ### State Machine Detail
 
 ```
-                    ┌──────────────────────────────────────────────┐
-                    │                                              │
-                    │          FailoverState Machine               │
-                    │                                              │
-  daemon start      │   disk ≤ 90%                                │
-       │            │   ┌──────┐                                  │
-       └──────────▶ │   │ IDLE │◀──────────────────────────────┐  │
-                    │   └──┬───┘                               │  │
-                    │      │ disk > 90%                        │  │
-                    │      ▼                                   │  │
-                    │   Ollama / Phi-3 consulted               │  │
-                    │      │                                   │  │
-                    │      ├─── NO_ACTION ──────────────────▶  │  │
-                    │      │                                   │  │
-                    │      │ TRIGGER_FAILOVER                  │  │
-                    │      ▼                                   │  │
-                    │   trigger_failover_payment()             │  │
-                    │   writes .trigger_signal                 │  │
-                    │      │                                   │  │
-                    │      ▼                                   │  │
-                    │   ┌─────────┐                            │  │
-                    │   │ PENDING │  Ollama NOT called         │  │
-                    │   └────┬────┘  polls signal file         │  │
-                    │        │                                 │  │
-                    │        │ .trigger_signal deleted         │  │
-                    │        │ by gateway after docker up      │  │
-                    │        ▼                                 │  │
-                    │   ┌──────────┐                          │  │
-                    │   │ MIGRATED │  Ollama NOT called  ─────┘  │
-                    │   └──────────┘  .force_crisis self-cleaned  │
-                    │                 node-b is live               │
-                    └──────────────────────────────────────────────┘
+  daemon start
+       |
+       v
+  +--------+  <----------------------------------------------+
+  |  IDLE  |  disk <= 90%: log "healthy", sleep 10s          |
+  +---+----+                                                  |
+      |                                                       |
+      | disk > 90%                                            |
+      v                                                       |
+  Phi-3 consulted via Ollama                                  |
+      |                                                       |
+      +-- response: NO_ACTION  --------------------------------+  (loop)
+      |
+      | response: TRIGGER_FAILOVER
+      v
+  trigger_failover_payment()
+  writes daemon/.trigger_signal
+      |
+      v
+  +---------------------------+
+  |  PENDING                  |  Ollama NOT called
+  |  polls signal file        |  logs "waiting for gateway..."
+  +----------+----------------+
+             |
+             | daemon/.trigger_signal deleted by gateway
+             v
+  +-----------------------------+
+  |  MIGRATED                   |  Ollama NOT called
+  |  .force_crisis self-removed |  logs "node-b is live"
+  |  node-b is serving traffic  |  stays here until daemon restart
+  +-----------------------------+
 ```
 
 ---
@@ -276,7 +279,7 @@ cspr_sentinel_disk_usage_percent{node="cspr-node-a"}
 ```
 
 ![Baseline metrics — stable disk ~50%](assets/baseline_metrics.png)
-*[Placeholder: `assets/baseline_metrics.png`] — Grafana panel showing stable disk usage at ~50% before crisis injection. Add this screenshot after running the demo.*
+*Grafana panel showing stable disk usage at ~50% before crisis injection. (`assets/baseline_metrics.png` — add screenshot after running the demo)*
 
 ### Crisis Spike + Autonomous Recovery
 
@@ -287,7 +290,7 @@ cspr_sentinel_failover_state{node="cspr-node-a"}
 ```
 
 ![Crisis spike — disk jumps to 93%, autonomous failover triggers](assets/crisis_spike.png)
-*[Placeholder: `assets/crisis_spike.png`] — The moment `./simulate_crisis.sh` runs: disk gauge spikes from 50% → 93%, `mock_crisis_active` flips to 1, then `failover_state` transitions 0→1→2 as the state machine progresses.*
+*The moment `./simulate_crisis.sh` runs: disk gauge spikes from 50% → 93%, `mock_crisis_active` flips to 1, then `failover_state` transitions 0 → 1 → 2 as the state machine progresses.*
 
 ### Failover State Timeline
 
@@ -296,7 +299,7 @@ cspr_sentinel_failover_state{node="cspr-node-a"}
 ```
 
 ![State machine transition: IDLE→PENDING→MIGRATED](assets/state_machine_timeline.png)
-*[Placeholder: `assets/state_machine_timeline.png`] — Time-series showing the step function: 0 (IDLE) → 1 (PENDING, ~3s after crisis) → 2 (MIGRATED, after docker up completes).*
+*Time-series showing the step function: 0 (IDLE) → 1 (PENDING) → 2 (MIGRATED) after docker compose completes. (`assets/state_machine_timeline.png` — add screenshot after running the demo)*
 
 ---
 
