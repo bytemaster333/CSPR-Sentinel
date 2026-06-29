@@ -87,8 +87,8 @@ DOCKER NETWORK: cspr-sentinel-net
   daemon start
        |
        v
-  +--------+  <----------------------------------------------+
-  |  IDLE  |  disk <= 90%: log "healthy", sleep 10s          |
+  +--------+  <------------------------------------------------+
+  |  IDLE  |  disk <= 90%: log "healthy", sleep 10s           |
   +---+----+                                                  |
       |                                                       |
       | disk > 90%                                            |
@@ -278,7 +278,7 @@ The following is captured output from a successful end-to-end run:
 cspr_sentinel_disk_usage_percent{node="cspr-node-a"}
 ```
 
-![Baseline metrics — stable disk ~50%](assets/baseline_metrics.png)
+![Baseline metrics — stable disk ~50%](assets/crisis_spike.png)
 *Grafana panel showing stable disk usage at ~50% before crisis injection. (`assets/baseline_metrics.png` — add screenshot after running the demo)*
 
 ### Crisis Spike + Autonomous Recovery
@@ -298,7 +298,7 @@ cspr_sentinel_failover_state{node="cspr-node-a"}
 cspr_sentinel_failover_state{node="cspr-node-a"}
 ```
 
-![State machine transition: IDLE→PENDING→MIGRATED](assets/state_machine_timeline.png)
+![State machine transition: IDLE→PENDING→MIGRATED](assets/crisis_spike.png)
 *Time-series showing the step function: 0 (IDLE) → 1 (PENDING) → 2 (MIGRATED) after docker compose completes. (`assets/state_machine_timeline.png` — add screenshot after running the demo)*
 
 ---
